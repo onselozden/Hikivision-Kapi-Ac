@@ -518,7 +518,7 @@ class AnaForm : Form
     MenuStrip menu;
     ToolStripMenuItem miAcik, miKoyu, miBaslangic, miBildirim;
     Label lblBaslik, lblKapi, lblDurum;
-    Button btnAc, btnGoruntu;
+    Button btnAc, btnGoruntu, btnKapat;
     PictureBox pbLogo, pbGoruntu;
     Panel pnlGoruntu;
     NotifyIcon tepsi;
@@ -573,9 +573,11 @@ class AnaForm : Form
         btnGoruntu = new Button { Text = "Görüntü Al", Location = new Point(20, 456), Size = new Size(400, 36), FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Cursor = Cursors.Hand };
         btnGoruntu.Click += delegate { GoruntuAl(false); };
 
-        lblDurum = new Label { Text = "", AutoSize = false, Size = new Size(400, 44), Location = new Point(20, 504) };
+        lblDurum = new Label { Text = "", AutoSize = false, Size = new Size(262, 44), Location = new Point(20, 504) };
+        btnKapat = new Button { Text = "Programı Kapat", Location = new Point(290, 508), Size = new Size(130, 32), FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+        btnKapat.Click += delegate { cikiyor = true; Close(); };
 
-        Controls.AddRange(new Control[] { pbLogo, lblBaslik, lblKapi, btnAc, pnlGoruntu, btnGoruntu, lblDurum, menu });
+        Controls.AddRange(new Control[] { pbLogo, lblBaslik, lblKapi, btnAc, pnlGoruntu, btnGoruntu, lblDurum, btnKapat, menu });
 
         // Tepsi simgesi
         tepsi = new NotifyIcon { Icon = ik ?? SystemIcons.Application, Text = Program.Ad, Visible = true };
@@ -883,6 +885,7 @@ class AnaForm : Form
         lblBaslik.ForeColor = t.Yazi; lblKapi.ForeColor = t.Soluk;
         btnAc.BackColor = t.Vurgu;
         btnGoruntu.BackColor = t.Kart; btnGoruntu.ForeColor = t.Yazi; btnGoruntu.FlatAppearance.BorderColor = t.Kenar;
+        btnKapat.BackColor = t.Kart; btnKapat.ForeColor = t.Hata; btnKapat.FlatAppearance.BorderColor = t.Kenar;
         pnlGoruntu.BackColor = t.Kart; pbGoruntu.BackColor = t.Kart;
         pbGoruntu.Invalidate();
         if (lblDurum.Tag != null) Renk(lblDurum); else lblDurum.ForeColor = t.Soluk;
