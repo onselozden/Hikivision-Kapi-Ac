@@ -23,6 +23,7 @@ static class Program
 {
     public const string Ad = "Kapı Aç";
     public const string Surum = "1.1";
+    public const string GosterOlay = "KapiAc_OnselOzden_Goster";
     public const string VarsayilanSeri = "Q15726805"; // DOSBİL iç ünite (paylaşılan cihaz)
 
     [STAThread]
@@ -49,10 +50,15 @@ static class Program
         {
             if (!yeni)
             {
-                MessageBox.Show("Kapı Aç zaten çalışıyor (saat yanındaki simgeye bakın).", Ad, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                // Zaten çalışıyor: saatin yanındaki programın penceresini öne getir
+                if (!tepside) try { EventWaitHandle.OpenExisting(GosterOlay).Set(); } catch { }
                 return;
             }
-            Application.Run(new AnaForm(tepside));
+            var olay = new EventWaitHandle(false, EventResetMode.AutoReset, GosterOlay);
+            var form = new AnaForm(tepside);
+            var t = new Thread(() => { while (true) { olay.WaitOne(); try { form.BeginInvoke((Action)form.DisaridanGoster); } catch { } } });
+            t.IsBackground = true; t.Start();
+            Application.Run(form);
         }
     }
 
@@ -584,8 +590,9 @@ class AnaForm : Form
         var cm = new ContextMenuStrip();
         cm.Items.Add("Kapıyı Aç", null, delegate { KapiyiAc(); });
         cm.Items.Add("Pencereyi göster", null, delegate { Goster(); });
+        cm.Items.Add("Masaüstüne \"Kapıyı Aç\" kısayolu", null, delegate { Kisayol(); if (!Visible) tepsi.ShowBalloonTip(2000, Program.Ad, lblDurum.Text, ToolTipIcon.Info); });
         cm.Items.Add(new ToolStripSeparator());
-        cm.Items.Add("Çıkış", null, delegate { cikiyor = true; Close(); });
+        cm.Items.Add("Programı Kapat", null, delegate { cikiyor = true; Close(); });
         tepsi.ContextMenuStrip = cm;
         tepsi.DoubleClick += delegate { Goster(); };
         tepsi.BalloonTipClicked += delegate { Goster(); };
@@ -625,6 +632,8 @@ class AnaForm : Form
         tepsi.Visible = false;
         base.OnFormClosing(e);
     }
+
+    public void DisaridanGoster() { Goster(); }
 
     void Goster()
     {

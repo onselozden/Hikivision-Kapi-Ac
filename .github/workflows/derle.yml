@@ -23,13 +23,14 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk Kapi-Ac.apk
       - name: Windows EXE
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q mono-devel zip
+          sudo apt-get update -q && sudo apt-get install -y -q mono-devel nsis zip
           mkdir -p cikti
           mcs -target:winexe -sdk:4.5 -out:cikti/KapiAc.exe -win32icon:windows/assets/logo.ico \
             -resource:windows/assets/logo96.png,logo96.png -resource:windows/assets/logo.ico,logo.ico \
             -r:System.Windows.Forms -r:System.Drawing -r:System.Web.Extensions -r:System.Security \
             -codepage:utf8 windows/src/KapiAc.cs
-          cd cikti && zip -q ../KapiAc.zip KapiAc.exe
+          (cd windows && makensis -V2 kurulum.nsi)
+          cd cikti && zip -q ../KapiAc.zip KapiAc-Kurulum.exe
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.1.${{ github.run_number }}
