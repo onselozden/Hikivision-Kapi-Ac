@@ -16,13 +16,13 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Kapı Aç")]
 [assembly: AssemblyCompany("Önsel Özden")]
 [assembly: AssemblyCopyright("Hazırlayan: Önsel Özden")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 static class Program
 {
     public const string Ad = "Kapı Aç";
-    public const string Surum = "1.0";
+    public const string Surum = "1.1";
 
     [STAThread]
     static void Main(string[] args)
@@ -294,7 +294,7 @@ class HikConnect
         var req = (HttpWebRequest)WebRequest.Create(url);
         req.Method = yontem;
         req.Timeout = 20000; req.ReadWriteTimeout = 20000;
-        req.UserAgent = "KapiAc/1.0";
+        req.UserAgent = "KapiAc/1.1";
         req.Headers["clientType"] = "55";
         req.Headers["lang"] = "en-US";
         req.Headers["featureCode"] = FeatureCode;
@@ -339,55 +339,100 @@ class HikConnect
     }
 
     // Hesaptaki kapılar (kilitler) — kilit bilgisi olmayan cihazlar da "kanal 1" olarak listelenir
+    public string Tani = "";
+    const string Filtre = "TIME_PLAN,CONNECTION,SWITCH,STATUS,STATUS_EXT,WIFI,NODISTURB,P2P,KMS,HIDDNS";
+
+    // Hesaptaki kapılar. Kendi cihazlar + paylaşılan cihazlar için birkaç listeye bakılır.
     public List<Kapi> Kilitler()
     {
-        var liste = new List<Kapi>();
-        var yedek = new List<Kapi>();
-        int offset = 0; bool devam = true;
-        while (devam)
+        var liste = new List<Kapi>(); var yedek = new List<Kapi>();
+        var gorulen = new HashSet<string>();
+        var tani = new StringBuilder();
+        string[] yollar = {
+            "/v3/userdevices/v1/devices/pagelist?groupId=-1&limit=50&filter=" + Filtre,
+            "/v3/userdevices/v1/resources/pagelist?groupId=-1&limit=50&filter=" + Filtre,
+            "/v3/userdevices/v1/devices/pagelist?groupId=-2&limit=50&filter=" + Filtre,
+            "/v3/userdevices/v1/resources/pagelist?groupId=-2&limit=50&filter=" + Filtre,
+        };
+        Exception ilkHata = null;
+        for (int y = 0; y < yollar.Length; y++)
         {
-            var r = Cagir("GET", "/v3/userdevices/v1/devices/pagelist?groupId=-1&limit=50&offset=" + offset + "&filter=TIME_PLAN,CONNECTION,SWITCH,STATUS,STATUS_EXT,WIFI,NODISTURB,P2P,KMS,HIDDNS", null);
-            if (Kod(r) != 200 && !r.ContainsKey("deviceInfos")) throw new Exception("Cihaz listesi alınamadı (kod " + Kod(r) + ": " + Mesaj(r) + ")");
-            var cihazlar = r.ContainsKey("deviceInfos") ? r["deviceInfos"] as object[] : null;
-            var durumlar = Sozluk(r, "statusInfos");
-            if (cihazlar != null)
+            int offset = 0, sayi = 0; bool devam = true; string kodlar = "";
+            try
             {
-                foreach (Dictionary<string, object> c in cihazlar)
+                while (devam && offset < 500)
                 {
-                    string seri = Convert.ToString(c["deviceSerial"]);
-                    string ad = c.ContainsKey("name") ? Convert.ToString(c["name"]) : seri;
-                    string tur = c.ContainsKey("deviceType") ? Convert.ToString(c["deviceType"]) : "";
-                    var d = durumlar != null ? Sozluk(durumlar, seri) : null;
-                    bool sifreli = false; object o;
-                    if (d != null && d.TryGetValue("isEncrypt", out o)) sifreli = Convert.ToString(o) == "1" || Convert.ToString(o).ToLower() == "true";
-                    bool bulundu = false;
-                    var opt = d != null ? Sozluk(d, "optionals") : null;
-                    if (opt != null && opt.TryGetValue("lockNum", out o))
-                    {
-                        var ln = JsonMetin(o);
-                        if (ln != null)
-                            foreach (var kv in ln)
-                            {
-                                int kanal, adet;
-                                if (!int.TryParse(kv.Key, out kanal)) continue;
-                                int.TryParse(Convert.ToString(kv.Value), out adet);
-                                for (int i = 0; i < Math.Max(adet, 0); i++)
-                                {
-                                    liste.Add(new Kapi { Seri = seri, Kanal = kanal, Kilit_ = i, Sifreli = sifreli, Ad = ad + " — Kanal " + kanal + (adet > 1 ? ", Kilit " + (i + 1) : "") });
-                                    bulundu = true;
-                                }
-                            }
-                    }
-                    if (!bulundu)
-                        yedek.Add(new Kapi { Seri = seri, Kanal = 1, Kilit_ = 0, Sifreli = sifreli, Ad = ad + " (" + tur + ") — Kanal 1" });
+                    var r = Cagir("GET", yollar[y] + "&offset=" + offset, null);
+                    kodlar = Kod(r).ToString();
+                    sayi += SayfaIsle(r, liste, yedek, gorulen);
+                    var sayfa = Sozluk(r, "page");
+                    object hn; devam = sayfa != null && sayfa.TryGetValue("hasNext", out hn) && hn is bool && (bool)hn;
+                    offset += 50;
                 }
             }
-            var sayfa = Sozluk(r, "page");
-            object hn; devam = sayfa != null && sayfa.TryGetValue("hasNext", out hn) && hn is bool && (bool)hn;
-            offset += 50;
+            catch (Exception ex) { if (ilkHata == null && y == 0) ilkHata = ex; kodlar = "hata"; }
+            tani.Append((y == 0 ? "" : " · ") + (char)('A' + y) + ":" + kodlar + "/" + sayi);
         }
+        Tani = tani.ToString();
+        if (liste.Count == 0 && yedek.Count == 0 && ilkHata != null) throw ilkHata;
         liste.AddRange(yedek);
         return liste;
+    }
+
+    int SayfaIsle(Dictionary<string, object> r, List<Kapi> liste, List<Kapi> yedek, HashSet<string> gorulen)
+    {
+        int sayi = 0;
+        var durumlar = Sozluk(r, "statusInfos");
+        var adlar = new Dictionary<string, string>();
+        object o;
+        if (r.TryGetValue("deviceInfos", out o) && o is object[])
+            foreach (var x in (object[])o)
+            {
+                var c = x as Dictionary<string, object>; if (c == null || !c.ContainsKey("deviceSerial")) continue;
+                string seri = Convert.ToString(c["deviceSerial"]);
+                string ad = c.ContainsKey("name") ? Convert.ToString(c["name"]) : seri;
+                adlar[seri] = ad; sayi++;
+                if (!gorulen.Add(seri)) continue;
+                string tur = c.ContainsKey("deviceType") ? Convert.ToString(c["deviceType"]) : "";
+                var d = durumlar != null ? Sozluk(durumlar, seri) : null;
+                bool sifreli = false;
+                if (d != null && d.TryGetValue("isEncrypt", out o)) sifreli = Convert.ToString(o) == "1" || Convert.ToString(o).ToLower() == "true";
+                bool bulundu = false;
+                var opt = d != null ? Sozluk(d, "optionals") : null;
+                if (opt != null && opt.TryGetValue("lockNum", out o))
+                {
+                    var ln = JsonMetin(o);
+                    if (ln != null)
+                        foreach (var kv in ln)
+                        {
+                            int kanal, adet;
+                            if (!int.TryParse(kv.Key, out kanal)) continue;
+                            int.TryParse(Convert.ToString(kv.Value), out adet);
+                            for (int i = 0; i < Math.Max(adet, 0); i++)
+                            {
+                                liste.Add(new Kapi { Seri = seri, Kanal = kanal, Kilit_ = i, Sifreli = sifreli, Ad = ad + " — Kanal " + kanal + (adet > 1 ? ", Kilit " + (i + 1) : "") });
+                                bulundu = true;
+                            }
+                        }
+                }
+                if (!bulundu)
+                    yedek.Add(new Kapi { Seri = seri, Kanal = 1, Kilit_ = 0, Sifreli = sifreli, Ad = ad + (tur != "" ? " (" + tur + ")" : "") + " — Kanal 1" });
+            }
+        // Kaynak (kamera) listesi: paylaşılan cihazlar burada da gelebilir
+        foreach (var anahtar in new[] { "resourceInfos", "cameraInfos" })
+            if (r.TryGetValue(anahtar, out o) && o is object[])
+                foreach (var x in (object[])o)
+                {
+                    var c = x as Dictionary<string, object>; if (c == null || !c.ContainsKey("deviceSerial")) continue;
+                    string seri = Convert.ToString(c["deviceSerial"]); sayi++;
+                    int kanal = 1; object k;
+                    if (c.TryGetValue("localIndex", out k) || c.TryGetValue("channelNo", out k)) int.TryParse(Convert.ToString(k), out kanal);
+                    if (kanal < 1) kanal = 1;
+                    if (!gorulen.Add(seri + "#" + kanal) || gorulen.Contains(seri)) continue;
+                    string ad = c.ContainsKey("resourceName") ? Convert.ToString(c["resourceName"]) : c.ContainsKey("cameraName") ? Convert.ToString(c["cameraName"]) : adlar.ContainsKey(seri) ? adlar[seri] : seri;
+                    yedek.Add(new Kapi { Seri = seri, Kanal = kanal, Kilit_ = 0, Ad = ad + " — Kanal " + kanal + " (" + seri + ")" });
+                }
+        return sayi;
     }
 
     public void KapiAc(string seri, int kanal, int kilit)
@@ -407,7 +452,7 @@ class HikConnect
         OturumKontrol();
         var url = adres + "/v3/devconfig/v1/call/" + seri + "/status?sessionId=" + Uri.EscapeDataString(oturum) + "&clientType=55&lang=en-US&featureCode=" + FeatureCode;
         var req = (HttpWebRequest)WebRequest.Create(url);
-        req.Timeout = 10000; req.UserAgent = "KapiAc/1.0";
+        req.Timeout = 10000; req.UserAgent = "KapiAc/1.1";
         Dictionary<string, object> r;
         using (var res = (HttpWebResponse)req.GetResponse())
         using (var sr = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
@@ -634,17 +679,35 @@ class AnaForm : Form
             liste = hc.Kilitler();
         }, delegate
         {
-            if (liste.Count == 0) { Durum("Hesapta cihaz bulunamadı.", "hata"); return; }
             Kapi secilen = null;
-            if (liste.Count == 1 && !elle) secilen = liste[0];
+            if (liste.Count == 0)
+            {
+                Durum("Listede cihaz yok (" + hc.Tani + "). Seri no ile elle ekleyin.", "hata");
+                secilen = ElleKapi();
+            }
+            else if (liste.Count == 1 && !elle) secilen = liste[0];
             else
                 using (var f = new SecimForm(tema, liste, kilit))
-                    if (f.ShowDialog(this) == DialogResult.OK) secilen = f.Secilen;
+                {
+                    var dr = f.ShowDialog(this);
+                    if (dr == DialogResult.OK) secilen = f.Secilen;
+                    else if (dr == DialogResult.Retry) secilen = ElleKapi();
+                }
             if (secilen == null) return;
             kilit = secilen; Ayar.KilitKaydet(kilit); KapiYazisi();
             Durum("Kapı seçildi: " + kilit.Ad, "ok");
             ZilAyarla();
         });
+    }
+
+    // Paylaşılan cihaz listede görünmezse: iç ünitenin seri numarasıyla elle ekleme
+    Kapi ElleKapi()
+    {
+        using (var f = new ElleForm(tema, kilit))
+        {
+            if (f.ShowDialog(this) != DialogResult.OK) return null;
+            return new Kapi { Seri = f.Seri, Kanal = f.Kanal, Kilit_ = 0, Ad = "Kapı (" + f.Seri + ") — Kanal " + f.Kanal, Sifreli = false };
+        }
     }
 
     void KapiYazisi() { lblKapi.Text = kilit != null ? kilit.Ad : "Kapı seçilmedi"; }
@@ -878,9 +941,37 @@ class SecimForm : Form
         ok.FlatAppearance.BorderSize = 0;
         var ip = new Button { Text = "İptal", DialogResult = DialogResult.Cancel, Size = new Size(100, 32), Location = new Point(194, 254), FlatStyle = FlatStyle.Flat, BackColor = t.Kart, ForeColor = t.Yazi };
         ip.FlatAppearance.BorderColor = t.Kenar;
+        var el = new Button { Text = "Seri no ile ekle…", DialogResult = DialogResult.Retry, Size = new Size(150, 32), Location = new Point(16, 254), FlatStyle = FlatStyle.Flat, BackColor = t.Kart, ForeColor = t.Yazi };
+        el.FlatAppearance.BorderColor = t.Kenar;
         lb.DoubleClick += delegate { DialogResult = DialogResult.OK; };
         AcceptButton = ok; CancelButton = ip;
-        Controls.AddRange(new Control[] { l, lb, ok, ip });
+        Controls.AddRange(new Control[] { l, lb, ok, ip, el });
+    }
+}
+
+class ElleForm : Form
+{
+    TextBox tbSeri, tbKanal;
+    public string Seri { get { return tbSeri.Text.Trim().ToUpperInvariant(); } }
+    public int Kanal { get { int k; return int.TryParse(tbKanal.Text.Trim(), out k) && k > 0 ? k : 1; } }
+    public ElleForm(Tema t, Kapi mevcut)
+    {
+        Text = "Kapıyı Elle Ekle";
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(360, 250); Font = new Font("Segoe UI", 10f); BackColor = t.Zemin;
+        var ik = Logo.Ikon(); if (ik != null) Icon = ik;
+        var a = new Label { Text = "İç ünitenin seri numarası (iç ünite → Ayarlar → Cihaz Bilgisi → Seri No., ör. Q15726805):", ForeColor = t.Yazi, Location = new Point(16, 12), Size = new Size(330, 44) };
+        tbSeri = new TextBox { Location = new Point(16, 60), Width = 328, BackColor = t.Kart, ForeColor = t.Yazi, CharacterCasing = CharacterCasing.Upper, Text = mevcut != null ? mevcut.Seri : "" };
+        var b = new Label { Text = "Kanal (genelde 1):", ForeColor = t.Yazi, Location = new Point(16, 100), AutoSize = true };
+        tbKanal = new TextBox { Location = new Point(16, 124), Width = 80, BackColor = t.Kart, ForeColor = t.Yazi, Text = mevcut != null ? mevcut.Kanal.ToString() : "1" };
+        var ok = new Button { Text = "Kaydet", DialogResult = DialogResult.OK, Size = new Size(100, 32), Location = new Point(244, 200), FlatStyle = FlatStyle.Flat, BackColor = t.Vurgu, ForeColor = Color.White };
+        ok.FlatAppearance.BorderSize = 0;
+        var ip = new Button { Text = "İptal", DialogResult = DialogResult.Cancel, Size = new Size(100, 32), Location = new Point(134, 200), FlatStyle = FlatStyle.Flat, BackColor = t.Kart, ForeColor = t.Yazi };
+        ip.FlatAppearance.BorderColor = t.Kenar;
+        AcceptButton = ok; CancelButton = ip;
+        Controls.AddRange(new Control[] { a, tbSeri, b, tbKanal, ok, ip });
+        FormClosing += (s, e) => { if (DialogResult == DialogResult.OK && Seri.Length < 5) { e.Cancel = true; MessageBox.Show(this, "Seri numarasını girin.", Text); } };
     }
 }
 

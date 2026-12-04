@@ -110,11 +110,12 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), dp(18), dp(8)); setOnClickListener { f() }
         }
         alt.addView(link("Kapı seç") { kapiSec(true) })
+        alt.addView(link("Elle") { elleEkle() })
         alt.addView(link("Widget ekle") { widgetEkle() })
         alt.addView(link("Kod") { dogrulamaSor(null) })
         alt.addView(link("Çıkış") { cikisSor() })
         alt.addView(link("Hakkında") { hakkinda() })
-        kok.addView(alt)
+        kok.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(alt) })
 
         if (ayar.kapi == null && hc != null) kapiSec(false)
     }
@@ -151,13 +152,35 @@ class MainActivity : Activity() {
         val c = istemci() ?: return girisEkrani()
         durum("Cihazlar alınıyor…", C_ACC)
         arkada({ c.kapilar() }, { liste ->
-            if (liste.isEmpty()) { durum("Hesapta cihaz bulunamadı.", C_ERR); return@arkada }
+            if (liste.isEmpty()) {
+                durum("Listede cihaz yok (${c.tani}). Seri no ile elle ekleyin.", C_ERR)
+                elleEkle(); return@arkada
+            }
             if (liste.size == 1 && !elle) { sec(liste[0]); return@arkada }
             AlertDialog.Builder(this).setTitle("Kapıyı seçin")
                 .setItems(liste.map { it.ad }.toTypedArray()) { _, i -> sec(liste[i]) }
+                .setNeutralButton("Seri no ile ekle") { _, _ -> elleEkle() }
                 .setNegativeButton("İptal", null).show()
             durum("", C_DIM)
         }, { e -> durum(e, C_ERR) })
+    }
+
+    /** Paylaşılan cihaz listede yoksa iç ünitenin seri numarasıyla elle ekleme. */
+    private fun elleEkle() {
+        val v = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val seri = kutu("Seri no (ör. Q15726805)").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            setText(ayar.kapi?.seri.orEmpty())
+        }
+        val kanal = kutu("Kanal").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText((ayar.kapi?.kanal ?: 1).toString()) }
+        v.addView(seri); v.addView(kanal)
+        AlertDialog.Builder(this).setTitle("Kapıyı elle ekle")
+            .setMessage("İç ünite → Ayarlar → Cihaz Bilgisi → Seri No. Kanal genelde 1.")
+            .setView(v).setPositiveButton("Kaydet") { _, _ ->
+                val s = seri.text.toString().trim().uppercase()
+                val k = kanal.text.toString().trim().toIntOrNull()?.takeIf { it > 0 } ?: 1
+                if (s.length >= 5) sec(Kapi(s, k, 0, "Kapı ($s) — Kanal $k", false))
+            }.setNegativeButton("İptal", null).show()
     }
 
     private fun sec(k: Kapi) {

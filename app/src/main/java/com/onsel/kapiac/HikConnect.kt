@@ -86,17 +86,47 @@ class HikConnect(private val hesap: String, private val sifreMd5: String) {
     private fun kod(r: JSONObject) = r.optJSONObject("meta")?.optInt("code", -1) ?: -1
     private fun mesaj(r: JSONObject) = r.optJSONObject("meta")?.optString("message").orEmpty()
 
+    var tani = ""
+    private val filtre = "TIME_PLAN,CONNECTION,SWITCH,STATUS,STATUS_EXT,WIFI,NODISTURB,P2P,KMS,HIDDNS"
+
+    /** Kendi + paylaşılan cihazlar: birkaç listeye bakılır, tekrar edenler atlanır. */
     fun kapilar(): List<Kapi> {
-        val liste = ArrayList<Kapi>(); val yedek = ArrayList<Kapi>()
-        var offset = 0; var devam = true
-        while (devam) {
-            val r = cagir("GET", "/v3/userdevices/v1/devices/pagelist?groupId=-1&limit=50&offset=$offset&filter=TIME_PLAN,CONNECTION,SWITCH,STATUS,STATUS_EXT,WIFI,NODISTURB,P2P,KMS,HIDDNS")
-            val cihazlar = r.optJSONArray("deviceInfos") ?: throw Exception("Cihaz listesi alınamadı (kod ${kod(r)})")
-            val durumlar = r.optJSONObject("statusInfos")
+        val liste = ArrayList<Kapi>(); val yedek = ArrayList<Kapi>(); val gorulen = HashSet<String>()
+        val yollar = listOf(
+            "/v3/userdevices/v1/devices/pagelist?groupId=-1&limit=50&filter=$filtre",
+            "/v3/userdevices/v1/resources/pagelist?groupId=-1&limit=50&filter=$filtre",
+            "/v3/userdevices/v1/devices/pagelist?groupId=-2&limit=50&filter=$filtre",
+            "/v3/userdevices/v1/resources/pagelist?groupId=-2&limit=50&filter=$filtre")
+        val t = StringBuilder(); var ilkHata: Exception? = null
+        yollar.forEachIndexed { y, yol ->
+            var offset = 0; var sayi = 0; var devam = true; var kodlar = ""
+            try {
+                while (devam && offset < 500) {
+                    val r = cagir("GET", "$yol&offset=$offset")
+                    kodlar = kod(r).toString()
+                    sayi += sayfaIsle(r, liste, yedek, gorulen)
+                    devam = r.optJSONObject("page")?.optBoolean("hasNext") == true
+                    offset += 50
+                }
+            } catch (e: Exception) { if (y == 0) ilkHata = e; kodlar = "hata" }
+            if (y > 0) t.append(" · ")
+            t.append('A' + y).append(':').append(kodlar).append('/').append(sayi)
+        }
+        tani = t.toString()
+        if (liste.isEmpty() && yedek.isEmpty()) ilkHata?.let { throw it }
+        return liste + yedek
+    }
+
+    private fun sayfaIsle(r: JSONObject, liste: MutableList<Kapi>, yedek: MutableList<Kapi>, gorulen: MutableSet<String>): Int {
+        var sayi = 0
+        val durumlar = r.optJSONObject("statusInfos")
+        val adlar = HashMap<String, String>()
+        r.optJSONArray("deviceInfos")?.let { cihazlar ->
             for (i in 0 until cihazlar.length()) {
-                val c = cihazlar.getJSONObject(i)
-                val seri = c.getString("deviceSerial")
-                val ad = c.optString("name", seri)
+                val c = cihazlar.optJSONObject(i) ?: continue
+                val seri = c.optString("deviceSerial"); if (seri.isEmpty()) continue
+                val ad = c.optString("name", seri); adlar[seri] = ad; sayi++
+                if (!gorulen.add(seri)) continue
                 val d = durumlar?.optJSONObject(seri)
                 val sifreli = d?.opt("isEncrypt")?.toString().let { it == "1" || it == "true" }
                 var bulundu = false
@@ -112,12 +142,24 @@ class HikConnect(private val hesap: String, private val sifreMd5: String) {
                         }
                     }
                 } catch (_: Exception) {}
-                if (!bulundu) yedek.add(Kapi(seri, 1, 0, "$ad (${c.optString("deviceType")}) — Kanal 1", sifreli))
+                val tur = c.optString("deviceType")
+                if (!bulundu) yedek.add(Kapi(seri, 1, 0, ad + (if (tur.isNotEmpty()) " ($tur)" else "") + " — Kanal 1", sifreli))
             }
-            devam = r.optJSONObject("page")?.optBoolean("hasNext") == true
-            offset += 50
         }
-        return liste + yedek
+        for (anahtar in listOf("resourceInfos", "cameraInfos")) {
+            val dizi = r.optJSONArray(anahtar) ?: continue
+            for (i in 0 until dizi.length()) {
+                val c = dizi.optJSONObject(i) ?: continue
+                val seri = c.optString("deviceSerial"); if (seri.isEmpty()) continue
+                sayi++
+                var kanal = c.optString("localIndex", c.optString("channelNo", "1")).toIntOrNull() ?: 1
+                if (kanal < 1) kanal = 1
+                if (seri in gorulen || !gorulen.add("$seri#$kanal")) continue
+                val ad = c.optString("resourceName").ifEmpty { c.optString("cameraName") }.ifEmpty { adlar[seri] ?: seri }
+                yedek.add(Kapi(seri, kanal, 0, "$ad — Kanal $kanal ($seri)", false))
+            }
+        }
+        return sayi
     }
 
     fun kapiAc(k: Kapi) {
