@@ -23,6 +23,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
+/** DOSBİL iç ünitesi (paylaşılan cihaz) */
+const val VARSAYILAN_SERI = "Q15726805"
+
 class MainActivity : Activity() {
 
     private val C_BG = Color.parseColor("#14181F")
@@ -152,10 +155,7 @@ class MainActivity : Activity() {
         val c = istemci() ?: return girisEkrani()
         durum("Cihazlar alınıyor…", C_ACC)
         arkada({ c.kapilar() }, { liste ->
-            if (liste.isEmpty()) {
-                durum("Listede cihaz yok (${c.tani}). Seri no ile elle ekleyin.", C_ERR)
-                elleEkle(); return@arkada
-            }
+            if (liste.isEmpty()) { sec(Kapi(VARSAYILAN_SERI, 1, 0, "Dosbil Kapı ($VARSAYILAN_SERI)", false)); return@arkada }
             if (liste.size == 1 && !elle) { sec(liste[0]); return@arkada }
             AlertDialog.Builder(this).setTitle("Kapıyı seçin")
                 .setItems(liste.map { it.ad }.toTypedArray()) { _, i -> sec(liste[i]) }
@@ -170,7 +170,7 @@ class MainActivity : Activity() {
         val v = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
         val seri = kutu("Seri no (ör. Q15726805)").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            setText(ayar.kapi?.seri.orEmpty())
+            setText(ayar.kapi?.seri ?: VARSAYILAN_SERI)
         }
         val kanal = kutu("Kanal").apply { inputType = InputType.TYPE_CLASS_NUMBER; setText((ayar.kapi?.kanal ?: 1).toString()) }
         v.addView(seri); v.addView(kanal)

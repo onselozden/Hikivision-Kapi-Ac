@@ -23,6 +23,7 @@ static class Program
 {
     public const string Ad = "Kapı Aç";
     public const string Surum = "1.1";
+    public const string VarsayilanSeri = "Q15726805"; // DOSBİL iç ünite (paylaşılan cihaz)
 
     [STAThread]
     static void Main(string[] args)
@@ -681,10 +682,7 @@ class AnaForm : Form
         {
             Kapi secilen = null;
             if (liste.Count == 0)
-            {
-                Durum("Listede cihaz yok (" + hc.Tani + "). Seri no ile elle ekleyin.", "hata");
-                secilen = ElleKapi();
-            }
+                secilen = new Kapi { Seri = Program.VarsayilanSeri, Kanal = 1, Kilit_ = 0, Ad = "Dosbil Kapı (" + Program.VarsayilanSeri + ")" };
             else if (liste.Count == 1 && !elle) secilen = liste[0];
             else
                 using (var f = new SecimForm(tema, liste, kilit))
@@ -962,7 +960,7 @@ class ElleForm : Form
         ClientSize = new Size(360, 250); Font = new Font("Segoe UI", 10f); BackColor = t.Zemin;
         var ik = Logo.Ikon(); if (ik != null) Icon = ik;
         var a = new Label { Text = "İç ünitenin seri numarası (iç ünite → Ayarlar → Cihaz Bilgisi → Seri No., ör. Q15726805):", ForeColor = t.Yazi, Location = new Point(16, 12), Size = new Size(330, 44) };
-        tbSeri = new TextBox { Location = new Point(16, 60), Width = 328, BackColor = t.Kart, ForeColor = t.Yazi, CharacterCasing = CharacterCasing.Upper, Text = mevcut != null ? mevcut.Seri : "" };
+        tbSeri = new TextBox { Location = new Point(16, 60), Width = 328, BackColor = t.Kart, ForeColor = t.Yazi, CharacterCasing = CharacterCasing.Upper, Text = mevcut != null ? mevcut.Seri : Program.VarsayilanSeri };
         var b = new Label { Text = "Kanal (genelde 1):", ForeColor = t.Yazi, Location = new Point(16, 100), AutoSize = true };
         tbKanal = new TextBox { Location = new Point(16, 124), Width = 80, BackColor = t.Kart, ForeColor = t.Yazi, Text = mevcut != null ? mevcut.Kanal.ToString() : "1" };
         var ok = new Button { Text = "Kaydet", DialogResult = DialogResult.OK, Size = new Size(100, 32), Location = new Point(244, 200), FlatStyle = FlatStyle.Flat, BackColor = t.Vurgu, ForeColor = Color.White };
