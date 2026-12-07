@@ -679,6 +679,48 @@ class HikConnect
             try { sb.AppendLine(Kisalt(Json.Serialize(Cagir(ist[0], ist[1], null)), 3000)); }
             catch (Exception ex) { sb.AppendLine("HATA: " + ex.Message); }
         }
+        sb.AppendLine(); sb.AppendLine("### Son zil resmi indirme");
+        try
+        {
+            var o = SonOlay(k.Seri);
+            if (o == null) sb.AppendLine("Zil mesajı yok");
+            else
+            {
+                sb.AppendLine("msgId=" + o.Id + " tür=" + o.Tur + " zaman=" + o.ZamanYazi);
+                foreach (bool basliklarla in new[] { false, true })
+                {
+                    sb.Append(basliklarla ? "Oturumlu: " : "Oturumsuz: ");
+                    try
+                    {
+                        var req = (HttpWebRequest)WebRequest.Create(o.Resim);
+                        req.Timeout = 15000; req.AllowAutoRedirect = true; req.UserAgent = "KapiAc/1.1";
+                        if (basliklarla)
+                        {
+                            OturumKontrol();
+                            req.Headers["clientType"] = "55"; req.Headers["lang"] = "en-US";
+                            req.Headers["featureCode"] = FeatureCode; req.Headers["sessionId"] = oturum;
+                        }
+                        using (var res = (HttpWebResponse)req.GetResponse())
+                        using (var ms = new MemoryStream())
+                        {
+                            res.GetResponseStream().CopyTo(ms);
+                            var b = ms.ToArray();
+                            sb.Append("HTTP " + (int)res.StatusCode + " " + res.ContentType + " " + b.Length + " bayt, son adres " + res.ResponseUri.Host + ", baş: ");
+                            sb.AppendLine(b.Length > 0 && b[0] == (byte)'{' ? Kisalt(Encoding.UTF8.GetString(b), 300) : BitConverter.ToString(b, 0, Math.Min(12, b.Length)));
+                        }
+                    }
+                    catch (WebException we)
+                    {
+                        var hr = we.Response as HttpWebResponse; string govde = "";
+                        try { if (hr != null) using (var sr = new StreamReader(hr.GetResponseStream())) govde = Kisalt(sr.ReadToEnd(), 300); } catch { }
+                        sb.AppendLine("HATA " + (hr != null ? ((int)hr.StatusCode).ToString() : we.Status.ToString()) + " " + govde);
+                    }
+                    catch (Exception ex) { sb.AppendLine("HATA " + ex.Message); }
+                }
+            }
+        }
+        catch (Exception ex) { sb.AppendLine("HATA: " + ex.Message); }
+
         sb.AppendLine(); sb.AppendLine("### Zil durumu");
         try { sb.AppendLine("callStatus = " + CagriDurumu(k.Seri)); } catch (Exception ex) { sb.AppendLine("HATA: " + ex.Message); }
         return sb.ToString();
