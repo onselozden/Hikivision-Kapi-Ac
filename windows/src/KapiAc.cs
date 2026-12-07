@@ -486,7 +486,19 @@ class HikConnect
     public Image ResimIndir(string url, string dogrulamaKodu)
     {
         byte[] veri;
-        using (var wc = new WebClient()) veri = wc.DownloadData(url);
+        using (var wc = new WebClient())
+        {
+            // Zil resimleri Hik-Connect API'sinden gelir: oturum başlıkları gerekli
+            if (url.Contains("/v3/"))
+            {
+                OturumKontrol();
+                wc.Headers["clientType"] = "55"; wc.Headers["lang"] = "en-US";
+                wc.Headers["featureCode"] = FeatureCode; wc.Headers["sessionId"] = oturum;
+            }
+            veri = wc.DownloadData(url);
+        }
+        if (veri.Length > 0 && veri[0] == (byte)'{')
+            throw new Exception("Resim indirilemedi: " + Kisalt(Encoding.UTF8.GetString(veri), 150));
         var sihir = Encoding.ASCII.GetBytes("hikencode");
         bool kodlu = veri.Length > 48;
         for (int i = 0; kodlu && i < sihir.Length; i++) if (veri[i] != sihir[i]) kodlu = false;
@@ -526,6 +538,29 @@ class HikConnect
     {
         foreach (var a in adlar) { object o; if (d.TryGetValue(a, out o)) { var s = o as string; if (!string.IsNullOrEmpty(s)) return s; } }
         return null;
+    }
+
+    // Son zil/çağrı mesajı (zile basılınca Hik-Connect'e resimli "ring the door" mesajı düşer)
+    public Olay SonOlay(string seri)
+    {
+        string bugun = DateTime.Now.ToString("yyyyMMdd");
+        var r = Cagir("GET", "/v3/unifiedmsg/list?serials=" + seri + "&stype=9904,2701&limit=3&date=" + bugun + "&endTime=", null);
+        object o; object[] dizi = null;
+        if (r.TryGetValue("message", out o)) dizi = o as object[];
+        if (dizi == null || dizi.Length == 0) return null;
+        Olay en = null; long enT = -1;
+        foreach (var x in dizi)
+        {
+            var m = x as Dictionary<string, object>; if (m == null) continue;
+            long t = Sayi(m, "time");
+            if (t <= enT) continue;
+            enT = t;
+            string pic = Metin(m, "pic", "defaultPic");
+            var ext = Sozluk(m, "ext");
+            if (pic == null && ext != null) { var pics = Metin(ext, "pics"); if (pics != null) foreach (var p in pics.Split(';')) if (p != "") { pic = p; break; } }
+            en = new Olay { Id = Metin(m, "msgId") ?? t.ToString(), Resim = pic, Tur = (int)Sayi(m, "subType"), ZamanYazi = Metin(m, "timeStr") ?? "" };
+        }
+        return en;
     }
 
     // Zil/olay mesajlarındaki son resim: (adres, zaman ms). Bulamazsa null.
@@ -669,6 +704,12 @@ class HikConnect
     }
 }
 
+class Olay
+{
+    public string Id, Resim, ZamanYazi;
+    public int Tur;
+}
+
 class DogrulamaGerekli : Exception
 {
     public DogrulamaGerekli() : base("Görüntü şifreli; cihazın doğrulama kodu gerekli.") { }
@@ -736,7 +777,7 @@ class AnaForm : Form
         pnlGoruntu.Controls.Add(pbGoruntu);
         pbGoruntu.Paint += GoruntuBosYazi;
 
-        btnGoruntu = new Button { Text = "Görüntü Al", Location = new Point(20, 456), Size = new Size(400, 36), FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+        btnGoruntu = new Button { Text = "Son Zil Resmi", Location = new Point(20, 456), Size = new Size(400, 36), FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Cursor = Cursors.Hand };
         btnGoruntu.Click += delegate { GoruntuAl(false); };
 
         lblDurum = new Label { Text = "", AutoSize = false, Size = new Size(262, 44), Location = new Point(20, 504) };
@@ -906,11 +947,18 @@ class AnaForm : Form
         btnGoruntu.Text = "Görüntü alınıyor…";
         Arkada(otomatik ? "Zil resmi bekleniyor…" : "Görüntü isteniyor (birkaç saniye sürer)…", delegate
         {
-            try { img = hc.ZilResmi(k, kod, otomatik, out bilgi); }
-            catch (DogrulamaGerekli) { kodLazim = true; }
+            var son = hc.SonOlay(k.Seri);
+            if (son != null && !string.IsNullOrEmpty(son.Resim))
+            {
+                try { img = hc.ResimIndir(son.Resim, kod); bilgi = "Son zil: " + son.ZamanYazi; }
+                catch (DogrulamaGerekli) { kodLazim = true; }
+            }
+            if (img == null && !kodLazim)
+                try { img = hc.ZilResmi(k, kod, false, out bilgi); }
+                catch (DogrulamaGerekli) { kodLazim = true; }
         }, delegate
         {
-            btnGoruntu.Text = "Görüntü Al";
+            btnGoruntu.Text = "Son Zil Resmi";
             if (kodLazim)
             {
                 Durum("Görüntü şifreli: cihaz etiketindeki 6 harfli doğrulama kodu gerekli.", "hata");
@@ -919,7 +967,7 @@ class AnaForm : Form
             }
             var eski = pbGoruntu.Image; pbGoruntu.Image = img; if (eski != null) eski.Dispose();
             Durum(bilgi != "" ? bilgi : "Görüntü: " + DateTime.Now.ToString("HH:mm:ss"), "ok");
-        }, delegate { btnGoruntu.Text = "Görüntü Al"; });
+        }, delegate { btnGoruntu.Text = "Son Zil Resmi"; });
     }
 
     void TaniRaporu()
@@ -958,11 +1006,18 @@ class AnaForm : Form
     }
 
     bool zilSorguda;
+    int zilTur;
+    string bilinenOlay;                 // en son görülen zil mesajı
+    readonly object olayKilit = new object();
+    DateTime sonZilBildirimi = DateTime.MinValue;
+
+    // 3 sn'de bir çağrı durumu, 6 sn'de bir yeni zil mesajı kontrolü
     void ZilKontrol()
     {
         if (zilSorguda || kilit == null) return;
         zilSorguda = true;
-        var seri = kilit.Seri; int durum = -1;
+        var seri = kilit.Seri; int durum = -1; Olay yeniOlay = null;
+        bool mesajBak = (++zilTur % 2) == 1;
         ThreadPool.QueueUserWorkItem(delegate
         {
             try
@@ -971,13 +1026,29 @@ class AnaForm : Form
                 durum = hc.CagriDurumu(seri);
             }
             catch { durum = -1; }
+            if (mesajBak)
+                try
+                {
+                    var o = hc.SonOlay(seri);
+                    lock (olayKilit)
+                    {
+                        if (o != null)
+                        {
+                            if (bilinenOlay == null) bilinenOlay = o.Id;      // ilk açılış: eski mesajlar bildirilmez
+                            else if (o.Id != bilinenOlay) { bilinenOlay = o.Id; yeniOlay = o; }
+                        }
+                        else if (bilinenOlay == null) bilinenOlay = "";
+                    }
+                }
+                catch { }
             try
             {
                 BeginInvoke((Action)delegate
                 {
                     zilSorguda = false;
-                    if (durum == 2 && sonDurum != 2) ZilCaldi();
-                    if (durum != 2 && zilCaliyor) { zilCaliyor = false; }
+                    if (yeniOlay != null && yeniOlay.Tur == 2701) ZilCaldi(yeniOlay);
+                    else if (durum == 2 && sonDurum != 2) ZilCaldi(null);
+                    if (durum != 2 && zilCaliyor) zilCaliyor = false;
                     if (durum != -1) sonDurum = durum;
                 });
             }
@@ -986,21 +1057,41 @@ class AnaForm : Form
     }
 
     bool zilResmiAliniyor;
-    void ZilCaldi()
+    void ZilCaldi(Olay olay)
     {
         zilCaliyor = true;
-        System.Media.SystemSounds.Exclamation.Play();
-        tepsi.ShowBalloonTip(8000, "🔔 Kapı zili çalıyor", "Açmak için pencereden \"KAPIYI AÇ\"a basın.", ToolTipIcon.Warning);
-        Goster();
-        // Resim arkada alınır; KAPIYI AÇ düğmesi bu sırada kullanılabilir kalır
-        if (kilit == null || zilResmiAliniyor) return;
+        if ((DateTime.Now - sonZilBildirimi).TotalSeconds > 45)
+        {
+            sonZilBildirimi = DateTime.Now;
+            System.Media.SystemSounds.Exclamation.Play();
+            tepsi.ShowBalloonTip(8000, "🔔 Kapı zili çalıyor", "Açmak için pencereden \"KAPIYI AÇ\"a basın.", ToolTipIcon.Warning);
+            Goster();
+        }
+        if (kilit == null || (zilResmiAliniyor && olay == null)) return;
         zilResmiAliniyor = true;
         var k = kilit; var kod = Ayar.DogrulamaKodu();
         Durum("🔔 Zil çalıyor — resim alınıyor…", "aktif");
+        // Resim arkada alınır; KAPIYI AÇ düğmesi bu sırada kullanılabilir kalır
         ThreadPool.QueueUserWorkItem(delegate
         {
             Image img = null; string bilgi = "", hata = null;
-            try { img = hc.ZilResmi(k, kod, true, out bilgi); }
+            try
+            {
+                var o = olay;
+                if (o == null)
+                {
+                    // Çağrı durumu önce geldi: resimli mesajın düşmesini bekle (en çok ~25 sn)
+                    string onceki; lock (olayKilit) onceki = bilinenOlay;
+                    for (int i = 0; i < 9 && o == null; i++)
+                    {
+                        var s2 = hc.SonOlay(k.Seri);
+                        if (s2 != null && s2.Id != onceki) { o = s2; lock (olayKilit) bilinenOlay = s2.Id; }
+                        else Thread.Sleep(3000);
+                    }
+                }
+                if (o == null || string.IsNullOrEmpty(o.Resim)) hata = "Zil resmi gelmedi.";
+                else { img = hc.ResimIndir(o.Resim, kod); bilgi = "Zil: " + o.ZamanYazi; }
+            }
             catch (DogrulamaGerekli) { hata = "Resim şifreli: Ayarlar → Doğrulama kodunu gir."; }
             catch (Exception ex) { hata = ex.Message; }
             try
@@ -1059,7 +1150,7 @@ class AnaForm : Form
     {
         if (pbGoruntu.Image != null) return;
         var r = pbGoruntu.ClientRectangle;
-        TextRenderer.DrawText(e.Graphics, "Kapı kamerası\n\"Görüntü Al\" ile çekilir; zil çalınca otomatik gelir.", Font, r, tema.Soluk,
+        TextRenderer.DrawText(e.Graphics, "Zile basılınca kapıdaki kişinin resmi burada görünür.\n\"Son Zil Resmi\" en son zil resmini getirir.", Font, r, tema.Soluk,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
     }
 
