@@ -473,12 +473,18 @@ class HikConnect
     }
 
     // Kameradan anlık görüntü (cihaz buluta yükler, birkaç saniye sürer)
+    // Bulut üzerinden anlık çekim (bazı iç üniteler desteklemiyor: kod 2009)
     public Image Goruntu(string seri, int kanal, bool sifreli, string dogrulamaKodu)
     {
         var r = Cagir("PUT", "/v3/devices/security/capture?deviceSerial=" + seri + "&channelNo=" + kanal + "&isEncrypted=" + (sifreli ? 1 : 0), null);
         var ci = Sozluk(r, "captureInfo"); object o;
         string url = ci != null && ci.TryGetValue("picUrl", out o) ? o as string : null;
         if (Kod(r) != 200 || string.IsNullOrEmpty(url)) throw new Exception("Görüntü alınamadı (kod " + Kod(r) + ": " + Mesaj(r) + ")");
+        return ResimIndir(url, dogrulamaKodu);
+    }
+
+    public Image ResimIndir(string url, string dogrulamaKodu)
+    {
         byte[] veri;
         using (var wc = new WebClient()) veri = wc.DownloadData(url);
         var sihir = Encoding.ASCII.GetBytes("hikencode");
@@ -491,6 +497,159 @@ class HikConnect
         }
         return Image.FromStream(new MemoryStream(veri));
     }
+
+    // Cihazın kamera kanalları (iç ünitede dış ünite kamerası ayrı kanal olabilir)
+    public List<int> Kanallar(string seri)
+    {
+        var l = new List<int>();
+        try
+        {
+            var r = Cagir("GET", "/v3/userdevices/v1/cameras/info?deviceSerial=" + seri, null);
+            object o;
+            if (r.TryGetValue("cameraInfos", out o) && o is object[])
+                foreach (var x in (object[])o)
+                {
+                    var c = x as Dictionary<string, object>; object k; int n;
+                    if (c != null && c.TryGetValue("channelNo", out k) && int.TryParse(Convert.ToString(k), out n) && !l.Contains(n)) l.Add(n);
+                }
+        }
+        catch { }
+        return l;
+    }
+
+    static long Sayi(Dictionary<string, object> d, params string[] adlar)
+    {
+        foreach (var a in adlar) { object o; long v; if (d.TryGetValue(a, out o) && long.TryParse(Convert.ToString(o), out v)) return v; }
+        return 0;
+    }
+    static string Metin(Dictionary<string, object> d, params string[] adlar)
+    {
+        foreach (var a in adlar) { object o; if (d.TryGetValue(a, out o)) { var s = o as string; if (!string.IsNullOrEmpty(s)) return s; } }
+        return null;
+    }
+
+    // Zil/olay mesajlarındaki son resim: (adres, zaman ms). Bulamazsa null.
+    public KeyValuePair<string, long>? SonOlayResmi(string seri)
+    {
+        string bugun = DateTime.Now.ToString("yyyyMMdd");
+        string enIyi = null; long enYeni = 0;
+        string[] mesajYollari = {
+            "/v3/unifiedmsg/list?serials=" + seri + "&stype=92&limit=5&date=" + bugun + "&endTime=",
+            "/v3/unifiedmsg/list?serials=" + seri + "&stype=9904,2701&limit=5&date=" + bugun + "&endTime=",
+            "/v3/unifiedmsg/list?serials=" + seri + "&limit=5&date=" + bugun + "&endTime=",
+        };
+        foreach (var yol in mesajYollari)
+        {
+            try
+            {
+                var r = Cagir("GET", yol, null); object o;
+                object[] dizi = null;
+                if (r.TryGetValue("message", out o)) dizi = o as object[];
+                if (dizi == null && r.TryGetValue("messages", out o)) dizi = o as object[];
+                if (dizi == null) continue;
+                foreach (var x in dizi)
+                {
+                    var m = x as Dictionary<string, object>; if (m == null) continue;
+                    string pic = Metin(m, "pic", "defaultPic");
+                    var ext = Sozluk(m, "ext");
+                    if (pic == null && ext != null)
+                    {
+                        var pics = Metin(ext, "pics");
+                        if (pics != null) foreach (var p in pics.Split(';')) if (p != "") { pic = p; break; }
+                    }
+                    if (pic == null) continue;
+                    long t = Sayi(m, "time");
+                    if (t > enYeni || enIyi == null) { enYeni = t; enIyi = pic; }
+                }
+            }
+            catch { }
+            if (enIyi != null) break;
+        }
+        if (enIyi == null)
+        {
+            try
+            {
+                var r = Cagir("GET", "/v3/alarms/v2/advanced?deviceSerials=" + seri + "&queryType=-1&limit=3&stype=-1", null); object o;
+                if (r.TryGetValue("alarms", out o) && o is object[])
+                    foreach (var x in (object[])o)
+                    {
+                        var a = x as Dictionary<string, object>; if (a == null) continue;
+                        string pic = Metin(a, "alarmPicUrl", "picUrl");
+                        if (pic == null) continue;
+                        long t = Sayi(a, "alarmStartTime", "alarmTime");
+                        if (t > enYeni || enIyi == null) { enYeni = t; enIyi = pic; }
+                    }
+            }
+            catch { }
+        }
+        if (enIyi == null) return null;
+        return new KeyValuePair<string, long>(enIyi, enYeni);
+    }
+
+    // Zile basılınca: önce anlık çekim (tüm kanallar), olmazsa zil mesajındaki resim
+    public Image ZilResmi(Kapi k, string kod, bool zilAni, out string bilgi)
+    {
+        bilgi = "";
+        var kanallar = Kanallar(k.Seri);
+        if (!kanallar.Contains(k.Kanal)) kanallar.Insert(0, k.Kanal);
+        foreach (var kn in kanallar)
+        {
+            try { var img = Goruntu(k.Seri, kn, k.Sifreli, kod); bilgi = "Anlık görüntü (kanal " + kn + ")"; return img; }
+            catch (DogrulamaGerekli) { throw; }
+            catch { }
+        }
+        // Zil mesajının resmi buluta birkaç saniyede düşer: zil anındaysa biraz bekleyerek dene
+        int deneme = zilAni ? 8 : 1;
+        for (int i = 0; i < deneme; i++)
+        {
+            var son = SonOlayResmi(k.Seri);
+            if (son.HasValue)
+            {
+                long ms = son.Value.Value;
+                var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                var zaman = ms > 100000000000L ? epoch.AddMilliseconds(ms).ToLocalTime()
+                          : ms > 0 ? epoch.AddSeconds(ms).ToLocalTime() : DateTime.MinValue;
+                bool taze = !zilAni || zaman == DateTime.MinValue || (DateTime.Now - zaman).TotalMinutes < 3;
+                if (taze)
+                {
+                    var img = ResimIndir(son.Value.Key, kod);
+                    bilgi = "Zil resmi" + (zaman != DateTime.MinValue ? " (" + zaman.ToString("HH:mm:ss") + ")" : "");
+                    return img;
+                }
+            }
+            if (i < deneme - 1) Thread.Sleep(3000);
+        }
+        throw new Exception("Bu cihazdan resim alınamadı. Ayarlar → Tanı raporu oluştur'u çalıştırıp raporu gönderin.");
+    }
+
+    // Tanı raporu: hangi yöntemin çalıştığını görmek için ham yanıtlar
+    public string TaniRaporu(Kapi k)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Kapı Aç " + Program.Surum + " tanı raporu — " + DateTime.Now.ToString("dd.MM.yyyy HH:mm:ss"));
+        sb.AppendLine("Cihaz: " + k.Seri + " kanal " + k.Kanal + " şifreli=" + k.Sifreli);
+        string bugun = DateTime.Now.ToString("yyyyMMdd");
+        var istekler = new List<string[]> {
+            new[] { "GET", "/v3/userdevices/v1/cameras/info?deviceSerial=" + k.Seri },
+            new[] { "GET", "/v3/unifiedmsg/list?serials=" + k.Seri + "&stype=92&limit=3&date=" + bugun + "&endTime=" },
+            new[] { "GET", "/v3/unifiedmsg/list?serials=" + k.Seri + "&stype=9904,2701&limit=3&date=" + bugun + "&endTime=" },
+            new[] { "GET", "/v3/unifiedmsg/list?serials=" + k.Seri + "&limit=3&date=" + bugun + "&endTime=" },
+            new[] { "GET", "/v3/alarms/v2/advanced?deviceSerials=" + k.Seri + "&queryType=-1&limit=3&stype=-1" },
+            new[] { "PUT", "/v3/devices/security/capture?deviceSerial=" + k.Seri + "&channelNo=1&isEncrypted=0" },
+            new[] { "PUT", "/v3/devices/security/capture?deviceSerial=" + k.Seri + "&channelNo=2&isEncrypted=0" },
+        };
+        foreach (var ist in istekler)
+        {
+            sb.AppendLine(); sb.AppendLine("### " + ist[0] + " " + ist[1]);
+            try { sb.AppendLine(Kisalt(Json.Serialize(Cagir(ist[0], ist[1], null)), 3000)); }
+            catch (Exception ex) { sb.AppendLine("HATA: " + ex.Message); }
+        }
+        sb.AppendLine(); sb.AppendLine("### Zil durumu");
+        try { sb.AppendLine("callStatus = " + CagriDurumu(k.Seri)); } catch (Exception ex) { sb.AppendLine("HATA: " + ex.Message); }
+        return sb.ToString();
+    }
+
+    static string Kisalt(string s, int n) { return s == null ? "" : s.Length > n ? s.Substring(0, n) + "…" : s; }
 
     static byte[] Coz(byte[] veri, string kod)
     {
@@ -549,6 +708,7 @@ class AnaForm : Form
         mHesap.DropDownItems.Add(new ToolStripMenuItem("Kapıyı seç…", null, delegate { KapiSec(true); }));
         mHesap.DropDownItems.Add(new ToolStripMenuItem("Hesabı değiştir…", null, delegate { HesapDegistir(); }));
         mHesap.DropDownItems.Add(new ToolStripMenuItem("Doğrulama kodunu gir…", null, delegate { DogrulamaSor(); }));
+        mHesap.DropDownItems.Add(new ToolStripMenuItem("Tanı raporu oluştur", null, delegate { TaniRaporu(); }));
         mHesap.DropDownItems.Add(new ToolStripSeparator());
         mHesap.DropDownItems.Add(new ToolStripMenuItem("Masaüstüne \"Kapıyı Aç\" kısayolu", null, delegate { Kisayol(); }));
         miBildirim = new ToolStripMenuItem("Zil çalınca haber ver", null, delegate { miBildirim.Checked = !miBildirim.Checked; Ayar.Yaz("Bildirim", miBildirim.Checked ? "1" : "0"); ZilAyarla(); });
@@ -742,11 +902,11 @@ class AnaForm : Form
     {
         if (kilit == null) { if (!otomatik) KapiSec(true); return; }
         if (mesgul) return;
-        var k = kilit; var kod = Ayar.DogrulamaKodu(); Image img = null; bool kodLazim = false;
+        var k = kilit; var kod = Ayar.DogrulamaKodu(); Image img = null; bool kodLazim = false; string bilgi = "";
         btnGoruntu.Text = "Görüntü alınıyor…";
-        Arkada("Görüntü isteniyor (birkaç saniye sürer)…", delegate
+        Arkada(otomatik ? "Zil resmi bekleniyor…" : "Görüntü isteniyor (birkaç saniye sürer)…", delegate
         {
-            try { img = hc.Goruntu(k.Seri, k.Kanal, k.Sifreli, kod); }
+            try { img = hc.ZilResmi(k, kod, otomatik, out bilgi); }
             catch (DogrulamaGerekli) { kodLazim = true; }
         }, delegate
         {
@@ -758,8 +918,27 @@ class AnaForm : Form
                 return;
             }
             var eski = pbGoruntu.Image; pbGoruntu.Image = img; if (eski != null) eski.Dispose();
-            Durum("Görüntü: " + DateTime.Now.ToString("HH:mm:ss"), "ok");
+            Durum(bilgi != "" ? bilgi : "Görüntü: " + DateTime.Now.ToString("HH:mm:ss"), "ok");
         }, delegate { btnGoruntu.Text = "Görüntü Al"; });
+    }
+
+    void TaniRaporu()
+    {
+        if (kilit == null) { KapiSec(true); return; }
+        if (mesgul) return;
+        var k = kilit; string rapor = null;
+        Arkada("Tanı raporu hazırlanıyor…", delegate
+        {
+            if (!hc.GirisVar) { var h = Ayar.Hesap(); hc.Giris(h[0], h[1]); }
+            rapor = hc.TaniRaporu(k);
+        }, delegate
+        {
+            var yol = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "KapiAc-Tani.txt");
+            File.WriteAllText(yol, rapor, Encoding.UTF8);
+            try { Clipboard.SetText(rapor); } catch { }
+            try { Process.Start("notepad.exe", "\"" + yol + "\""); } catch { }
+            Durum("Tanı raporu masaüstüne kaydedildi (KapiAc-Tani.txt).", "ok");
+        });
     }
 
     bool DogrulamaSor()
@@ -806,13 +985,39 @@ class AnaForm : Form
         });
     }
 
+    bool zilResmiAliniyor;
     void ZilCaldi()
     {
         zilCaliyor = true;
         System.Media.SystemSounds.Exclamation.Play();
         tepsi.ShowBalloonTip(8000, "🔔 Kapı zili çalıyor", "Açmak için pencereden \"KAPIYI AÇ\"a basın.", ToolTipIcon.Warning);
         Goster();
-        GoruntuAl(true);
+        // Resim arkada alınır; KAPIYI AÇ düğmesi bu sırada kullanılabilir kalır
+        if (kilit == null || zilResmiAliniyor) return;
+        zilResmiAliniyor = true;
+        var k = kilit; var kod = Ayar.DogrulamaKodu();
+        Durum("🔔 Zil çalıyor — resim alınıyor…", "aktif");
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            Image img = null; string bilgi = "", hata = null;
+            try { img = hc.ZilResmi(k, kod, true, out bilgi); }
+            catch (DogrulamaGerekli) { hata = "Resim şifreli: Ayarlar → Doğrulama kodunu gir."; }
+            catch (Exception ex) { hata = ex.Message; }
+            try
+            {
+                BeginInvoke((Action)delegate
+                {
+                    zilResmiAliniyor = false;
+                    if (img != null)
+                    {
+                        var eski = pbGoruntu.Image; pbGoruntu.Image = img; if (eski != null) eski.Dispose();
+                        Durum("🔔 " + bilgi, "ok");
+                    }
+                    else Durum("🔔 Zil çaldı. " + hata, "hata");
+                });
+            }
+            catch { zilResmiAliniyor = false; }
+        });
     }
 
     // ---- Yardımcılar ----
